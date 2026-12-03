@@ -82,7 +82,7 @@ jobs:
             exit 1
           fi
 
-          keytool -list -keystore "$KEYSTORE_FILE" -storepass "$STORE_PASS" -alias "$KEY_ALIAS" | grep -i "SHA256"
+          keytool -list -keystore "$KEYSTORE_FILE" -storepass "$STORE_PASS" -alias "$KEY_ALIAS" | grep -iE "SHA-?256"
           printf 'storePassword=%s\nkeyPassword=%s\nkeyAlias=%s\nstoreFile=%s\n' \
             "$STORE_PASS" "$KEY_PASS" "$KEY_ALIAS" "$KEYSTORE_FILE" > android/key.properties
 
