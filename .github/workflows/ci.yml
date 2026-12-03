@@ -1,10 +1,11 @@
-name: KasirToko Sales CI & APK Build
+name: KasirToko Sales CI & Signed Release APK
 
 on:
   push:
     branches: [ main, master ]
   pull_request:
     branches: [ main, master ]
+  workflow_dispatch:
 
 jobs:
   analyze-test-and-build:
@@ -19,12 +20,21 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+          cache: 'gradle'
+
+      - name: Accept Android SDK Licenses
+        run: yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses || true
 
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
         with:
           channel: stable
           cache: true
+
+      - name: Install SQLite3 for FFI Tests
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libsqlite3-0 libsqlite3-dev
 
       - name: Install dependencies
         run: flutter pub get
@@ -35,16 +45,82 @@ jobs:
       - name: Run unit & widget tests
         run: flutter test --no-pub -r expanded -j 1
 
-      - name: Build Android Release APK
+      - name: Validate Permanent Signing Secrets
         env:
-          ANDROID_KEYSTORE_PATH: ${{ secrets.ANDROID_KEYSTORE_PATH }}
-          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: flutter build apk --release --no-pub
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          STORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          MISSING=""
+          if [ -z "$KEYSTORE_B64" ]; then MISSING="$MISSING ANDROID_KEYSTORE_BASE64"; fi
+          if [ -z "$STORE_PASS" ]; then MISSING="$MISSING ANDROID_KEYSTORE_PASSWORD"; fi
+          if [ -z "$KEY_ALIAS" ]; then MISSING="$MISSING ANDROID_KEY_ALIAS"; fi
+          if [ -z "$KEY_PASS" ]; then MISSING="$MISSING ANDROID_KEY_PASSWORD"; fi
+          if [ -n "$MISSING" ]; then
+            echo "::error::Missing GitHub Secrets:$MISSING"
+            exit 1
+          fi
 
-      - name: Upload APK Artifact
+      - name: Build Signed Android Release APK
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          STORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          KEYSTORE_FILE="$RUNNER_TEMP/release-sales.jks"
+          cleanup() {
+            rm -f "$KEYSTORE_FILE" android/key.properties
+          }
+          trap cleanup EXIT
+
+          printf '%s' "$KEYSTORE_B64" | tr -d '[:space:]' | base64 -d > "$KEYSTORE_FILE"
+          if [ ! -s "$KEYSTORE_FILE" ]; then
+            echo "::error::Decoded ANDROID_KEYSTORE_BASE64 file is empty."
+            exit 1
+          fi
+
+          keytool -list -keystore "$KEYSTORE_FILE" -storepass "$STORE_PASS" -alias "$KEY_ALIAS" | grep -i "SHA256"
+          printf 'storePassword=%s\nkeyPassword=%s\nkeyAlias=%s\nstoreFile=%s\n' \
+            "$STORE_PASS" "$KEY_PASS" "$KEY_ALIAS" "$KEYSTORE_FILE" > android/key.properties
+
+          flutter build apk --release --no-pub --split-debug-info=build/app/outputs/symbols
+
+      - name: Verify Permanent APK Signature & SHA-256
+        run: |
+          set -euo pipefail
+          APK_SRC="build/app/outputs/flutter-apk/app-release.apk"
+          if [ ! -s "$APK_SRC" ]; then
+            echo "::error::Expected signed release APK not found at $APK_SRC"
+            exit 1
+          fi
+
+          PUBSPEC_VER=$(grep '^version:' pubspec.yaml | awk '{print $2}' | tr -d '[:space:]')
+          VER_NAME="${PUBSPEC_VER%%+*}"
+          mkdir -p build/artifacts
+          APK_OUT="build/artifacts/KasirToko-Sales-v${VER_NAME}-release.apk"
+          cp "$APK_SRC" "$APK_OUT"
+
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name "apksigner" | sort -V | tail -n 1)
+          VERIFY_LOG="$RUNNER_TEMP/apksigner-sales.txt"
+          EXPECTED_SHA256="a54e8b441e5c9bdb8466c575e69e1d6e992d3caa1052af95082df23d1fce334c"
+
+          "$APKSIGNER" verify --verbose --print-certs "$APK_OUT" > "$VERIFY_LOG"
+          cat "$VERIFY_LOG"
+          if grep -qi "Android Debug" "$VERIFY_LOG"; then
+            echo "::error::APK is signed with Android Debug certificate!"
+            exit 1
+          fi
+          CERT_SHA256=$( (grep -iE "^(Signer #[0-9]+|V[0-9.]+ Signer:) certificate SHA-256 digest:" "$VERIFY_LOG" || true) | head -n 1 | sed -E 's/.*certificate [Ss][Hh][Aa]-256 digest:[[:space:]]*//' | tr -d '[:space:]:' | tr '[:upper:]' '[:lower:]')
+          if [ "$CERT_SHA256" != "$EXPECTED_SHA256" ]; then
+            echo "::error::Signing SHA-256 mismatch! Expected $EXPECTED_SHA256, got '$CERT_SHA256'"
+            exit 1
+          fi
+
+      - name: Upload Signed APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: kasirtoko-sales-apk
-          path: build/app/outputs/flutter-apk/app-release.apk
+          path: build/artifacts/KasirToko-Sales-v*-release.apk
