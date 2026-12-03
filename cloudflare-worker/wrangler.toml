@@ -1,0 +1,17 @@
+# Cloudflare Worker & D1 Configuration for KasirToko Sales Relay
+# Setup:
+# 1. npx wrangler d1 create kasirtoko_sales_db
+# 2. Replace database_id below with the ID from step 1
+# 3. npx wrangler d1 execute kasirtoko_sales_db --remote --file=schema.sql
+# 4. npx wrangler secret put RELAY_API_TOKEN
+# 5. (Optional) npx wrangler secret put TELEGRAM_BOT_TOKEN
+# 6. npx wrangler deploy
+
+name = "kasirtoko-sales-relay"
+main = "src/worker.js"
+compatibility_date = "2026-01-01"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "kasirtoko_sales_db"
+database_id = "REPLACE_WITH_YOUR_D1_DATABASE_ID"
