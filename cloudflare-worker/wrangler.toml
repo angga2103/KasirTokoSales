@@ -12,6 +12,6 @@ main = "src/worker.js"
 compatibility_date = "2026-01-01"
 
 [[d1_databases]]
-binding = "DB"
+binding = "kasirtoko_sales_db"
 database_name = "kasirtoko_sales_db"
-database_id = "REPLACE_WITH_YOUR_D1_DATABASE_ID"
+database_id = "e47e511c-0d84-4a20-b537-6397802e9bf9"

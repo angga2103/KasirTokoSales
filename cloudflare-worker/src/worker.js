@@ -15,6 +15,10 @@ function jsonResponse(body, status = 200) {
   return new Response(JSON.stringify(body), { status, headers: JSON_HEADERS });
 }
 
+function getDb(env) {
+  return env.DB ?? env.kasirtoko_sales_db;
+}
+
 async function sha256Hex(value) {
   const encoded = new TextEncoder().encode(value);
   const digest = await crypto.subtle.digest('SHA-256', encoded);
@@ -61,7 +65,7 @@ async function authorizeRequest(request, env, storeId) {
   }
 
   if (storeId) {
-    const row = await env.DB.prepare(
+    const row = await getDb(env).prepare(
       'SELECT relay_token_hash FROM stores WHERE store_id = ?',
     )
       .bind(storeId)
@@ -123,7 +127,7 @@ async function handlePublishSnapshot(request, env) {
   const storeName = (body.storeName || storeId).toString().trim();
   const snapshotJson = JSON.stringify(body.snapshot);
 
-  await env.DB.prepare(
+  await getDb(env).prepare(
     `INSERT INTO stores (store_id, store_name, relay_token_hash, updated_at)
      VALUES (?, ?, ?, ?)
      ON CONFLICT(store_id) DO UPDATE SET
@@ -133,7 +137,7 @@ async function handlePublishSnapshot(request, env) {
     .bind(storeId, storeName, auth.tokenHash, now)
     .run();
 
-  await env.DB.prepare(
+  await getDb(env).prepare(
     `INSERT INTO store_snapshots (store_id, snapshot_json, snapshot_version, updated_by_device, updated_at)
      VALUES (?, ?, 1, ?, ?)
      ON CONFLICT(store_id) DO UPDATE SET
@@ -145,7 +149,7 @@ async function handlePublishSnapshot(request, env) {
     .bind(storeId, snapshotJson, deviceId, now)
     .run();
 
-  const updatedSnapshot = await env.DB.prepare(
+  const updatedSnapshot = await getDb(env).prepare(
     'SELECT snapshot_version FROM store_snapshots WHERE store_id = ?',
   )
     .bind(storeId)
@@ -170,7 +174,7 @@ async function handleGetSnapshot(request, env, url) {
     return jsonResponse({ ok: false, error: auth.error }, auth.status);
   }
 
-  const row = await env.DB.prepare(
+  const row = await getDb(env).prepare(
     'SELECT snapshot_json, snapshot_version, updated_by_device, updated_at FROM store_snapshots WHERE store_id = ?',
   )
     .bind(storeId)
@@ -183,7 +187,7 @@ async function handleGetSnapshot(request, env, url) {
     );
   }
 
-  const ackedRows = await env.DB.prepare(
+  const ackedRows = await getDb(env).prepare(
     `SELECT event_id
      FROM relay_outbox
      WHERE store_id = ? AND status = 'acked'
@@ -239,7 +243,7 @@ async function handlePushOutbox(request, env) {
     const createdAt = (event.createdAt || new Date().toISOString()).toString();
     const deviceId = (event.deviceId || defaultDevice).toString().trim();
 
-    const insertResult = await env.DB.prepare(
+    const insertResult = await getDb(env).prepare(
       `INSERT OR IGNORE INTO relay_outbox
        (store_id, event_id, device_id, salesperson_name, event_type, payload_json, status, created_at)
        VALUES (?, ?, ?, ?, ?, ?, 'pending', ?)`,
@@ -291,7 +295,7 @@ async function handleGetOutbox(request, env, url) {
     return jsonResponse({ ok: false, error: auth.error }, auth.status);
   }
 
-  const result = await env.DB.prepare(
+  const result = await getDb(env).prepare(
     `SELECT event_id, device_id, salesperson_name, event_type, payload_json, status, created_at
      FROM relay_outbox
      WHERE store_id = ? AND status = ?
@@ -336,7 +340,7 @@ async function handleAckOutbox(request, env) {
   for (const rawId of eventIds) {
     const eventId = (rawId || '').toString().trim();
     if (!eventId) continue;
-    await env.DB.prepare(
+    await getDb(env).prepare(
       `UPDATE relay_outbox
        SET status = 'acked', acked_by = ?, acked_at = ?
        WHERE store_id = ? AND event_id = ?`,
@@ -361,8 +365,16 @@ export default {
       return jsonResponse({
         ok: true,
         service: 'kasirtoko-sales-relay',
+        dbConnected: Boolean(getDb(env)),
         timestamp: new Date().toISOString(),
       });
+    }
+
+    if (!getDb(env)) {
+      return jsonResponse(
+        { ok: false, error: 'Database D1 belum terhubung pada binding Worker.' },
+        500,
+      );
     }
 
     if (request.method === 'POST' && path === '/api/v1/relay/snapshot') {
