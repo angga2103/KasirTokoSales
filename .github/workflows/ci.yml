@@ -3,9 +3,13 @@ name: KasirToko Sales CI & Signed Release APK
 on:
   push:
     branches: [ main, master ]
+    tags: [ "v*" ]
   pull_request:
     branches: [ main, master ]
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   analyze-test-and-build:
@@ -124,3 +128,15 @@ jobs:
         with:
           name: kasirtoko-sales-apk
           path: build/artifacts/KasirToko-Sales-v*-release.apk
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: "KasirToko Sales ${{ github.ref_name }}"
+          files: build/artifacts/KasirToko-Sales-v*-release.apk
+          draft: false
+          prerelease: false
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
